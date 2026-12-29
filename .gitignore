@@ -1,0 +1,6 @@
+*.exe
+dist/
+Uproot Data/
+tests/data/
+tests/guard-test/
+tests/backup-test/
