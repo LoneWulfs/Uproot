@@ -2,7 +2,13 @@
 
 A portable uninstaller and storage helper for Windows, by **Prajwal Khante**.
 
-One small `.exe`, nothing to install. Unzip it anywhere, including a USB stick, and run `Uproot.exe`.
+One small `.exe`, nothing to install. Put it in any folder, including on a USB stick, and run it.
+
+## Download
+
+- **[Download Uproot.exe](https://github.com/LoneWulfs/Uproot/releases/latest/download/Uproot.exe)** (latest version, runs directly)
+- [Download the portable zip](https://github.com/LoneWulfs/Uproot/releases/download/v1.0.0/Uproot-1.0.0-portable.zip) (version 1.0.0)
+- [All releases](https://github.com/LoneWulfs/Uproot/releases)
 
 ## What it does
 
