@@ -75,6 +75,44 @@ static class Tests
         Eq(Paths.DataDir, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Uproot Data"), "portable data folder"); Ok(!Guard.SafePath(Paths.DataDir), "own data folder is protected");
         Directory.Delete(t, true);
     }
+    static void MemoryRules()
+    {
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows), sys = Environment.SystemDirectory, me = Paths.Profile; var ms = new Signature { Status = "Valid", Org = "Microsoft Corporation", Company = "Microsoft" }; var none = new Signature { Status = "NotSigned", Company = "Foo" }; var blank = new Signature { Status = "NotSigned" };
+        Func<string, string, string, Signature, bool, bool, Trust> j = (e, p, a, s, st, w) => Memory.Judge(e, p, a, s, st, w, new List<string>());
+        Eq(j("svchost.exe", sys + "\\svchost.exe", "", ms, false, false), Trust.Windows, "real svchost"); Eq(j("svchost.exe", me + "\\AppData\\Roaming\\svchost.exe", "", none, false, false), Trust.Suspicious, "svchost outside Windows"); Eq(j("svchost.exe", @"C:\WindowsX\svchost.exe", "", ms, false, false), Trust.Suspicious, "lookalike Windows folder");
+        Eq(j("scvhost.exe", @"C:\Foo\scvhost.exe", "", none, false, true), Trust.Suspicious, "misspelt svchost"); Eq(j("invoice.pdf.exe", @"C:\Foo\invoice.pdf.exe", "", none, false, true), Trust.Suspicious, "fake document"); Eq(j("foo.exe", @"C:\Foo\foo.exe", "", new Signature { Status = "HashMismatch", Org = "Foo" }, false, true), Trust.Suspicious, "changed after signing");
+        Eq(j("mshta.exe", sys + "\\mshta.exe", "mshta.exe https://x.example/a.hta", ms, false, false), Trust.Suspicious, "script from the internet"); Eq(j("foo.exe", me + "\\AppData\\Roaming\\x\\foo.exe", "", blank, true, false), Trust.Suspicious, "unsigned, hidden, unnamed, starts with Windows");
+        Eq(j("foo.exe", @"C:\Program Files\Foo\foo.exe", "", none, true, false), Trust.Unverified, "ordinary unsigned program is not called suspicious"); Eq(j("foo.exe", @"C:\Program Files\Foo\foo.exe", "", new Signature { Status = "Valid", Org = "Foo" }, true, false), Trust.Verified, "signed program");
+        Eq(j("python.exe", @"C:\Python\python.exe", "python a.py", new Signature { Status = "Valid", Org = "Python" }, false, false), Trust.Unverified, "signature does not vouch for scripts"); Eq(j("foo.exe", @"C:\Foo\foo.exe", "", new Signature(), false, true), Trust.Unverified, "failed check is never verified"); Eq(j("foo.exe", "", "", new Signature(), false, true), Trust.Unverified, "unreadable path");
+        Eq(Memory.ScriptOf("python \"C:\\a b\\run me.py\" --token abc"), @"C:\a b\run me.py", "script name"); Eq(Memory.ScriptOf("python -m http.server"), "http.server", "module"); Eq(Memory.ScriptOf("node --key secret"), "", "other arguments are never shown");
+        Ok(Memory.OneApart("svchost", "svch0st") && Memory.OneApart("svchost", "svchosts") && !Memory.OneApart("svchost", "svchost") && !Memory.OneApart("explorer", "explore2d"), "one letter apart"); Eq(Memory.OrgOf("CN=x, O=\"Foo, Inc.\", C=US"), "Foo, Inc.", "publisher");
+    }
+
+    // Only ever closes hold.exe, a copy of this test program that it starts itself.
+    static void MemoryLive()
+    {
+        var sw = Stopwatch.StartNew(); string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "guard-test-mem"), exe = Path.Combine(dir, "hold.exe"); Directory.CreateDirectory(dir); File.Copy(typeof(Tests).Assembly.Location, exe, true);
+        var held = Process.Start(new ProcessStartInfo(exe, "hold") { UseShellExecute = false, CreateNoWindow = true }); Process second = null;
+        try
+        {
+            Thread.Sleep(1500); var l = Memory.Scan(); Console.WriteLine("  first scan " + sw.ElapsedMilliseconds + " ms"); sw.Restart(); l = Memory.Scan(); Console.WriteLine("  second scan " + sw.ElapsedMilliseconds + " ms");
+            foreach (var g in l.Take(45)) Console.WriteLine("  " + (g.Suggested ? "* " : g.CanClose ? "  " : "# ") + Disk.Text(g.Total) + " (" + Disk.Text(g.Ram) + " RAM) | " + g.Trust + " | " + g.Name + " x" + g.Procs.Count + " | " + (g.Keep.Length > 0 ? g.Keep : g.Hint));
+            Console.WriteLine("  -- worth checking"); foreach (var g in l.Where(x => x.Trust < Trust.Verified)) Console.WriteLine("  " + g.Trust + " | " + g.Name + " | " + g.Path.Replace(Paths.Profile, "~") + " | " + string.Join(" ", g.Why));
+            foreach (var t in l.GroupBy(x => x.Trust)) Console.WriteLine("  " + t.Key + ": " + t.Count());
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows); int self = Process.GetCurrentProcess().Id;
+            Ok(l.Sum(g => g.Procs.Count) > 50, "found processes"); Eq(l.SelectMany(g => g.Procs).Select(p => p.Pid).Distinct().Count(), l.Sum(g => g.Procs.Count), "each process counted once");
+            foreach (string n in new[] { "csrss.exe", "lsass.exe", "svchost.exe", "explorer.exe", "dwm.exe", "winlogon.exe", "services.exe" }) { var g = l.Where(x => x.Exe.Equals(n, StringComparison.OrdinalIgnoreCase)).ToList(); Ok(g.Count > 0 && g.All(x => !x.CanClose && x.Trust == Trust.Windows), n + " is Windows and can't be closed"); foreach (var x in g) Ok(Memory.End(x).Length > 0, "End refuses " + n); }
+            Ok(!l.Any(g => g.CanClose && g.Procs.Any(p => p.Pid == self)), "own process can't be closed"); Ok(l.Where(g => g.Suggested).All(g => g.CanClose && !g.Window && g.Trust == Trust.Verified), "suggestions are background, verified and closable");
+            var h = l.Single(g => g.Path.Equals(exe, StringComparison.OrdinalIgnoreCase)); Ok(h.Total > 200L << 20, "memory measured: " + Disk.Text(h.Total)); Ok(h.CanClose && !h.Suggested && h.Trust != Trust.Verified, "test program: " + h.Trust);
+            var stale = new Running { Path = h.Path, Procs = h.Procs.Select(p => new Proc { Pid = p.Pid, Path = p.Path, Started = p.Started - 1 }).ToList() }; Eq(Memory.End(stale), "", "stale entry"); Ok(!held.HasExited, "a reused process number is never closed");
+            second = Process.Start(new ProcessStartInfo(exe, "hold") { UseShellExecute = false, CreateNoWindow = true });
+            Ok(!Memory.Close(h, 500), "polite close leaves a program with no window running"); Ok(!held.HasExited, "still running"); Eq(Memory.End(h), "", "end"); Ok(held.WaitForExit(3000), "ended"); Ok(!second.HasExited, "a copy started after the scan is left alone");
+            var m = Memory.State(); Ok(m.Ram > 0 && m.RamFree < m.Ram && m.Limit >= m.Ram && m.LimitFree < m.Limit, "memory totals"); Console.WriteLine("  RAM " + Disk.Text(m.Ram) + ", free " + Disk.Text(m.RamFree) + ", limit " + Disk.Text(m.Limit) + ", free " + Disk.Text(m.LimitFree));
+            sw.Restart(); var d = Memory.Defender(exe); Console.WriteLine("  Defender: " + d.Item1 + " " + d.Item2 + " " + sw.ElapsedMilliseconds + " ms"); Ok(d.Item1 != false, "test program is clean");
+        }
+        finally { foreach (var p in new[] { held, second }) if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(3000); } Directory.Delete(dir, true); }
+        Eq(Directory.GetFiles(Paths.DataDir, "check-*.txt").Length, 0, "no temporary lists left");
+    }
     static void NewScans(string w)
     {
         var sw = Stopwatch.StartNew(); var apps = Inventory.Load();
@@ -153,7 +191,8 @@ static class Tests
     static int Main(string[] a)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
-        switch (a[0]) { case "unit": Unit(); break; case "e2e": E2E(); break; case "guards": Guards(); break; case "space": case "get": case "files": NewScans(a[0]); break; case "audit": Audit(); break; case "tools": Tools(a[1]); break; case "setup": Clean(); Setup(""); break; case "clean": Clean(); break; }
+        if (a[0] == "hold") { var b = new byte[250 << 20]; for (int i = 0; i < b.Length; i += 4096) b[i] = 1; Thread.Sleep(120000); GC.KeepAlive(b); return 0; }
+        switch (a[0]) { case "unit": Unit(); MemoryRules(); break; case "mem": MemoryLive(); break; case "e2e": E2E(); break; case "guards": Guards(); break; case "space": case "get": case "files": NewScans(a[0]); break; case "audit": Audit(); break; case "tools": Tools(a[1]); break; case "setup": Clean(); Setup(""); break; case "clean": Clean(); break; }
         Console.WriteLine(a[0] + ": " + pass + " passed, " + fail + " failed"); return fail;
     }
 }

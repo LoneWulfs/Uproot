@@ -216,6 +216,19 @@ namespace Uproot
             p.Acts.Add(new Act("Tick safe items", r => { batchCheck = true; foreach (Row x in list.Items) if (x.CanCheck) x.Checked = ((StorageItem)x.Tag).Group == StorageItem.Safe; batchCheck = false; Count(); return Task.FromResult(0); }, false, true));
             p.Acts.Add(new Act("Clear selected", ClearSpace, true)); Add(p);
 
+            p = new Page { Key = "mem", Nav = "Memory", Glyph = "\uE950", Title = "Memory", Noun = "program", Cols = new[] { "Program", "Trust", "In RAM", "Total" }, W = new double[] { 140, 86, 86 }, Loading = "Checking what is running and who made it. The first check can take half a minute…", Empty = "Nothing to show." };
+            var mem = p; p.Blurb = "Shows what is running, how much memory it holds and whether it looks legitimate.";
+            p.Load = () => Memory.Scan().Select(g => new Row { Title = g.Name + (g.Procs.Count > 1 ? "  (" + g.Procs.Count + ")" : ""), Sub = g.Keep.Length > 0 ? g.Keep : g.Hint, C1 = TrustText(g.Trust), S1 = -(int)g.Trust, C2 = Disk.Text(g.Ram), S2 = g.Ram, C3 = Disk.Text(g.Total), S3 = g.Total, Tag = g, CanCheck = g.CanClose }).ToList();
+            p.After = () => MemorySummary(mem);
+            p.AddChip("Can be closed", r => ((Running)r.Tag).CanClose); p.AddChip("In the background", r => ((Running)r.Tag).CanClose && !((Running)r.Tag).Window);
+            p.AddChip("Worth checking", r => ((Running)r.Tag).Trust < Trust.Verified); p.AddChip("All", r => true);
+            p.Side = () => { var b = new Button { Content = "Startup apps…", ToolTip = "Opens Windows Settings, where you choose what starts with Windows", Margin = new Thickness(0) }; b.Click += (s, e) => Process.Start(new ProcessStartInfo("ms-settings:startupapps") { UseShellExecute = true }); return new List<UIElement> { b }; };
+            p.Acts.Add(new Act("Refresh", async r => await Show("mem", true), false, true));
+            p.Acts.Add(new Act("Details", r => { var g = Sel<Running>(); if (g != null) MemoryDetails(g); return Task.FromResult(0); }, false, true));
+            p.Acts.Add(new Act("Scan file", ScanFile, false, true));
+            p.Acts.Add(new Act("Tick suggestions", r => { mem.Chip = 0; ((RadioButton)chips.Children[0]).IsChecked = true; batchCheck = true; int n = 0; foreach (Row x in list.Items) if (x.CanCheck) { x.Checked = ((Running)x.Tag).Suggested; if (x.Checked) n++; } batchCheck = false; Count(); if (n == 0) status.Text = "Nothing obvious to close. Look at the largest programs instead."; return Task.FromResult(0); }, false, true));
+            p.Acts.Add(new Act("Close selected", CloseRunning, true)); Add(p);
+
             p = new Page { Key = "get", Nav = "Get apps", Glyph = "\uE896", Title = "Get apps", Noun = "app", Blurb = "Free apps you don't have yet, picked to suit this PC. For anything else, type a name in Search and choose Search winget.", Cols = new[] { "Name", "For", "", "" }, W = new double[] { 130, 100, 0 }, Loading = "Checking what you already have…", Empty = "You already have everything on the list." };
             p.Load = () => Catalog.Load().Select(GetRow).ToList();
             p.AddChip("Suggested for you", r => ((Suggestion)r.Tag).ForYou); p.AddChip("All", r => true);
@@ -392,6 +405,47 @@ namespace Uproot
             status.Text = Plural(ok, "item") + " removed" + (freed > 0 ? ", " + Disk.Text(freed) + " moved to the Recycle Bin. Empty it to free the space." : ".");
         }
 
+        // ---------- memory ----------
+        static string TrustText(Trust t) { return t == Trust.Suspicious ? "Suspicious" : t == Trust.Unverified ? "Not verified" : t == Trust.Verified ? "Known publisher" : "Windows"; }
+        void MemorySummary(Page p)
+        {
+            var m = Memory.State(); var l = p.Rows.Select(r => (Running)r.Tag).ToList(); int bad = l.Count(g => g.Trust == Trust.Suspicious); long used = m.Ram - m.RamFree, over = m.Limit - m.LimitFree - m.Ram;
+            p.Blurb = Disk.Text(used) + " of " + Disk.Text(m.Ram) + " RAM is in use (" + used * 100 / m.Ram + "%). " +
+                (over > 1L << 30 ? "Programs have reserved " + Disk.Text(over) + " more than your RAM holds, so Windows uses the drive instead, which is slower. " : "") +
+                (bad > 0 ? bad + " looks suspicious and is listed first." : "Nothing looks suspicious, but this isn't a virus scan.");
+            if (bad > 1) p.Blurb = p.Blurb.Replace(bad + " looks suspicious and is", bad + " look suspicious and are");
+            if (cur == p) N<TextBlock>("Blurb").Text = p.Blurb;
+        }
+        void MemoryDetails(Running g)
+        {
+            MessageBox.Show(W, TrustText(g.Trust) + "\n" + string.Join("\n", g.Why.Select(x => "•  " + x)) + "\n\n" + (g.Keep.Length > 0 ? g.Keep : g.Hint) + "\n\n" +
+                "Memory: " + Disk.Text(g.Total) + " in total, " + Disk.Text(g.Ram) + " of it in RAM. The rest is compressed or on the drive.\nProcesses: " + g.Procs.Count + (g.Startup ? "\nStarts with Windows. Use Startup apps to change that." : "") +
+                (g.Script.Length > 0 ? "\nScript: " + g.Script : "") + (g.Path.Length > 0 ? "\nFile: " + g.Path : ""), g.Name);
+        }
+        async Task ScanFile(List<Row> rows)
+        {
+            var g = Sel<Running>(); if (g == null) return;
+            // For a script, the script is what matters, not the signed program running it.
+            string f = g.Script.Length > 0 && Path.IsPathRooted(g.Script) && File.Exists(g.Script) ? g.Script : g.Path;
+            Working("Microsoft Defender is scanning " + Path.GetFileName(f) + "…"); var r = await Task.Run(() => Memory.Defender(f)); Done(r.Item2);
+            if (r.Item1 == false) { MessageBox.Show(W, r.Item2 + "\n\n" + f, "Uproot", MessageBoxButton.OK, MessageBoxImage.Warning); Process.Start(new ProcessStartInfo("windowsdefender://threat") { UseShellExecute = true }); }
+        }
+        async Task CloseRunning(List<Row> rows)
+        {
+            var l = rows.Select(r => (Running)r.Tag).ToList(); var open = l.Where(g => g.Window).ToList(); var back = l.Where(g => !g.Window).ToList();
+            string q = ""; Func<Running, string> line = g => g.Name + "  " + Disk.Text(g.Total);
+            if (open.Count > 0) q += "Ask to close (they can still offer to save):\n" + Names_(open.Select(line)) + "\n\n";
+            if (back.Count > 0) q += "End now, because they have no window. Anything they are doing stops:\n" + Names_(back.Select(line)) + "\n\n";
+            if (!Ask(q + "Save your work first. Continue?")) return;
+            long before = Memory.State().LimitFree; var bad = new List<string>(); var stuck = new List<Running>(); int ok = 0; Working("");
+            foreach (var g in open) { status.Text = "Closing " + g.Name + "…"; if (await Task.Run(() => Memory.Close(g, 6000))) ok++; else stuck.Add(g); }
+            if (stuck.Count > 0 && !Ask("Still running:\n" + Names_(stuck.Select(g => g.Name)) + "\n\nThey may be asking you to save, or may keep running in the background. End them now? Unsaved work in them will be lost.")) stuck.Clear();
+            foreach (var g in back.Concat(stuck)) { status.Text = "Ending " + g.Name + "…"; string e = await Task.Run(() => Memory.End(g)); if (e.Length == 0) ok++; else bad.Add(g.Name + ": " + e); }
+            await Task.Delay(700); long freed = Memory.State().LimitFree - before; Done(null);
+            if (bad.Count > 0) MessageBox.Show(W, string.Join("\n\n", bad), "Uproot");
+            await Show("mem", true); status.Text = Plural(ok, "program") + " closed" + (freed > 50L << 20 ? ", about " + Disk.Text(freed) + " of memory freed." : ".");
+        }
+
         // ---------- attached files, storage helper, suggestions ----------
         async Task ShowFiles(Row row)
         {
@@ -535,14 +589,14 @@ namespace Uproot
             };
         }
 
-        // ---------- developer preview: Uproot.exe --shot <folder> ----------
-        public async Task Shoot(string dir)
+        // ---------- developer preview: Uproot.exe --shot <folder> [page key] ----------
+        public async Task Shoot(string dir, string only)
         {
             Directory.CreateDirectory(dir);
             var sample = (await Task.Run(() => Inventory.Load())).First(a => a.Location.Length > 0);
             await Review(new List<InstalledApp> { sample }, false);       // only lists; nothing is removed without the button
             await ShowFiles(new Row { Tag = sample });
-            foreach (var p in pages.Values.Reverse().ToList())
+            foreach (var p in pages.Values.Reverse().Where(x => only == null || x.Key == only).ToList())
             {
                 if (p.Nav != null) Select(p.Key); else await Show(p.Key); for (int i = 0; i < 900 && (p.Rows == null && empty.Text == p.Loading || i < 8); i++) await Task.Delay(100);
                 await Task.Delay(p.Key == "apps" ? 2500 : 300);
@@ -578,7 +632,7 @@ namespace Uproot
         {
             var app = new Application(); app.DispatcherUnhandledException += (s, e) => { MessageBox.Show(e.Exception.Message, "Uproot"); e.Handled = true; };
             var sh = new Shell();
-            sh.W.Loaded += async (s, e) => { if (args.Length == 2 && args[0] == "--shot") await sh.Shoot(args[1]); else ((RadioButton)((StackPanel)sh.W.FindName("NavPanel")).Children[0]).IsChecked = true; };
+            sh.W.Loaded += async (s, e) => { if (args.Length >= 2 && args[0] == "--shot") await sh.Shoot(args[1], args.Length > 2 ? args[2] : null); else ((RadioButton)((StackPanel)sh.W.FindName("NavPanel")).Children[0]).IsChecked = true; };
             app.Run(sh.W);
         }
     }

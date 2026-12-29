@@ -4,3 +4,4 @@ Uproot Data/
 tests/data/
 tests/guard-test/
 tests/backup-test/
+tests/guard-test-mem/
