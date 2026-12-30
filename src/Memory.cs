@@ -122,9 +122,9 @@ namespace Uproot
         // ---------- who made it ----------
         static readonly ConcurrentDictionary<string, Signature> Known = new ConcurrentDictionary<string, Signature>(StringComparer.OrdinalIgnoreCase);
         static string Stamp(string p) { try { var f = new FileInfo(p); return p + "|" + f.Length + "|" + f.LastWriteTimeUtc.Ticks; } catch (Exception) { return p; } }
-        static Signature SigOf(string p) { Signature s; return Known.TryGetValue(Stamp(p), out s) ? s : new Signature(); }
+        public static Signature SigOf(string p) { Signature s; return Known.TryGetValue(Stamp(p), out s) ? s : new Signature(); }
         /// Windows' own signature check, which also covers system files signed through a catalog. Results are kept until the file changes.
-        static void CheckSignatures(IEnumerable<string> paths)
+        public static void CheckSignatures(IEnumerable<string> paths)
         {
             var todo = paths.Where(p => p.Length > 0 && !Known.ContainsKey(Stamp(p)) && File.Exists(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             int parts = todo.Count > 30 ? 3 : 1; System.Threading.Tasks.Parallel.For(0, parts, k => CheckPart(todo.Where((p, i) => i % parts == k).ToList()));
@@ -227,13 +227,6 @@ namespace Uproot
             Tuple.Create(Set("postgres mysqld mariadbd mongod sqlservr redis-server"), "A database. Stop it with its own tools, so its data stays safe."),
             Tuple.Create(new HashSet<string>(new[] { "Memory Compression" }, StringComparer.OrdinalIgnoreCase), "Windows squeezes idle memory in here. It shrinks when you close other programs.") };
 
-        static HashSet<string> StartupPrograms()
-        {
-            var h = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string hive in new[] { "HKCU", "HKLM" }) foreach (string k in new[] { @"Software\Microsoft\Windows\CurrentVersion\Run", @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run" })
-                    try { using (var r = Reg.Open(hive, k)) if (r != null) foreach (string v in r.GetValueNames()) h.Add(Guard.Norm(Cmd.Parse(Convert.ToString(r.GetValue(v))).Item1)); } catch (Exception) { }
-            return h;
-        }
         /// The script a host such as python or node is running. Other arguments are left out, because they can hold passwords.
         public static string ScriptOf(string args)
         {
@@ -247,7 +240,7 @@ namespace Uproot
             var all = Snapshot(); var dev = Devices(); foreach (var p in all) if (p.Name.Contains(".") || p.Name.Contains(" ") == false) p.Path = p.Pid == 4 ? "" : PathOf(p.Pid, dev);
             foreach (var p in all) if (!p.Path.Contains("\\")) p.Path = "";
             var me = Process.GetCurrentProcess(); int self = me.Id, session = me.SessionId; var by = all.ToDictionary(p => p.Pid);
-            CheckSignatures(all.Select(p => p.Path)); var starts = StartupPrograms(); var win = Windows(); var groups = new Dictionary<string, Running>(StringComparer.OrdinalIgnoreCase);
+            CheckSignatures(all.Select(p => p.Path)); var starts = Startup.EnabledTargets(); var win = Windows(); var groups = new Dictionary<string, Running>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in all)
             {
                 var owner = p; Proc up;       // an app's embedded browser counts towards that app
@@ -280,7 +273,7 @@ namespace Uproot
             if (g.Script.Length > 0) g.Name = n + ": " + (g.Script.Contains("\\") || g.Script.Contains("/") ? Regex.Match(g.Script, @"[^\\/]+$").Value : g.Script);
 
             var keep = Keeps.FirstOrDefault(k => k.Item1.Contains(n)); var hint = Hints.FirstOrDefault(k => k.Item1.Contains(n));
-            if (hint != null) g.Hint = hint.Item2;
+            if (hint != null && g.Trust >= Trust.Verified) g.Hint = hint.Item2;      // a borrowed name earns no friendly advice
             if (pids.Contains(self)) g.Keep = "This is Uproot itself.";
             else if (keep != null) g.Keep = keep.Item2;
             else if (g.Path.Length == 0) g.Keep = g.Trust == Trust.Windows ? "Part of Windows. It needs to keep running." : "Uproot can't identify it, so it won't close it.";

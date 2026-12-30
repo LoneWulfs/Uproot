@@ -88,6 +88,27 @@ static class Tests
         Ok(Memory.OneApart("svchost", "svch0st") && Memory.OneApart("svchost", "svchosts") && !Memory.OneApart("svchost", "svchost") && !Memory.OneApart("explorer", "explore2d"), "one letter apart"); Eq(Memory.OrgOf("CN=x, O=\"Foo, Inc.\", C=US"), "Foo, Inc.", "publisher");
     }
 
+    static void StartupRules()
+    {
+        Ok(Startup.IsOn(null) && Startup.IsOn(new byte[] { 2 }) && Startup.IsOn(new byte[] { 6 }) && !Startup.IsOn(new byte[] { 3 }) && !Startup.IsOn(new byte[] { 7 }), "on/off flag"); var off = Startup.NewFlag(new byte[] { 6, 0 }, false); Eq(off.Length, 12, "flag size"); Eq((int)off[0], 7, "off keeps the other bits"); Ok(BitConverter.ToInt64(off, 4) > 0, "off time"); Eq((int)Startup.NewFlag(off, true)[0], 6, "back to the original"); Eq((int)Startup.NewFlag(null, false)[0], 3, "off without a flag");
+        Ok(Startup.Set(new StartupItem { Id = "x", Flags = "..\\..\\Run" }, false).StartsWith("Unexpected"), "only the flag keys"); Ok(Startup.Set(new StartupItem { Kind = StartKind.Task, Id = "\\a\" & calc" }, false).StartsWith("Unexpected"), "task name validated"); Ok(Startup.Set(new StartupItem { Kind = StartKind.Task, Id = @"\Microsoft\Windows\x" }, false).StartsWith("Unexpected"), "Windows tasks refused"); Ok(Startup.Set(new StartupItem { Kind = StartKind.Package, Id = "x" }, false).Length > 0, "Windows apps go to Settings");
+        var sec = new StartupItem { Name = "SecurityHealth", Id = "SecurityHealth", Hive = "HKLM", Flags = "Run", Target = Environment.SystemDirectory + "\\SecurityHealthSystray.exe", Trust = Trust.Windows }; Startup.Advise(sec); var fake = new StartupItem { Name = "chrome", Target = @"C:\Windows\explorer.exe".Replace("explorer", "chrome"), Trust = Trust.Unverified }; Startup.Advise(fake); Ok(!fake.Hint.Contains("browser"), "an unverified file gets no friendly hint"); Ok(sec.Keep.Length > 0 && Startup.Set(sec, false) == sec.Keep, "Windows Security stays on");
+        long g = 1L << 30; Func<CheckupFacts> good = () => new CheckupFacts { UptimeDays = 1, DiskFree = 500.0 * g, DiskTotal = 1000.0 * g, Memory = new MemoryState { Ram = 16 * g, RamFree = 8 * g, Limit = 20 * g, LimitFree = 10 * g } }; Func<CheckupFacts, string, Level> of = (f, a) => Checkup.Judge(f).Single(x => x.Area == a).Level;
+        Ok(Checkup.Judge(good()).All(x => x.Level == Level.Good), "healthy PC needs nothing"); Eq(Checkup.Judge(good()).Count, 5, "five areas"); var c = good(); c.DiskFree = 50.0 * g; Eq(of(c, "Storage"), Level.First, "almost full"); c = good(); c.SafeToClear = 5 * g; Eq(of(c, "Storage"), Level.Worth, "safe to clear"); c = good(); c.Memory.RamFree = g; Eq(of(c, "Memory"), Level.First, "low memory");
+        c = good(); c.UptimeDays = 15; Eq(of(c, "Restart"), Level.Worth, "restart"); c.RestartPending = true; Eq(of(c, "Restart"), Level.First, "restart pending"); c = good(); c.Suspicious = 1; Eq(Checkup.Judge(c)[0].Area, "Safety", "suspicious comes first"); c = good(); foreach (string a in new[] { "Storage", "Memory", "Startup", "Updates" }) { c.Failed.Add(a); Eq(of(c, a), Level.Worth, "a failed check is never good: " + a); }
+    }
+    // Reads the real list. The only thing written is an on/off flag for a made-up name that starts nothing, removed again at the end.
+    static void StartupLive()
+    {
+        const string flags = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", name = "ZzUproot flag test"; var sw = Stopwatch.StartNew(); var l = Startup.List(Memory.Scan()); Console.WriteLine("  " + sw.ElapsedMilliseconds + " ms");
+        foreach (var i in l) Console.WriteLine("  " + (i.On ? "on  " : "off ") + i.Advice + " | " + i.Name + " | " + i.Trust + " | " + Disk.Text(i.Memory) + " | " + i.From + " | " + i.Hint + " | " + i.Target.Replace(Paths.Profile, "~"));
+        Ok(l.Count > 5, "found items"); Ok(l.Any(i => i.Kind == StartKind.Registry) && l.Any(i => i.Kind == StartKind.Folder) && l.Any(i => i.Kind == StartKind.Task) && l.Any(i => i.Kind == StartKind.Package), "all four sources"); Ok(l.Where(i => i.Trust == Trust.Windows).All(i => i.Advice != StartAdvice.CanTurnOff || i.Hint.Contains("missing")), "Windows items are never suggested");
+        Func<Dictionary<string, string>> snap = () => { using (var k = Registry.CurrentUser.OpenSubKey(flags)) return k.GetValueNames().ToDictionary(n => n, n => BitConverter.ToString((byte[])k.GetValue(n))); }; var before = snap(); var t = new StartupItem { Name = name, Id = name, Flags = "Run" };
+        try { Eq(Startup.Set(t, false), "", "turn off"); Ok(!t.On && snap()[name].StartsWith("03-"), "flag written"); Eq(Startup.Set(t, true), "", "turn on"); Ok(t.On && snap()[name] == "02-00-00-00-00-00-00-00-00-00-00-00", "flag restored"); if (!Uninstaller.IsAdmin) Eq(Startup.Set(new StartupItem { Id = name, Hive = "HKLM", Flags = "Run" }, false), "Needs administrator.", "all-users items need administrator"); }
+        finally { using (var k = Registry.CurrentUser.OpenSubKey(flags, true)) k.DeleteValue(name, false); }
+        var after = snap(); Ok(before.Count == after.Count && before.All(x => after[x.Key] == x.Value), "real startup settings unchanged");
+    }
+
     // Only ever closes hold.exe, a copy of this test program that it starts itself.
     static void MemoryLive()
     {
@@ -192,7 +213,7 @@ static class Tests
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         if (a[0] == "hold") { var b = new byte[250 << 20]; for (int i = 0; i < b.Length; i += 4096) b[i] = 1; Thread.Sleep(120000); GC.KeepAlive(b); return 0; }
-        switch (a[0]) { case "unit": Unit(); MemoryRules(); break; case "mem": MemoryLive(); break; case "e2e": E2E(); break; case "guards": Guards(); break; case "space": case "get": case "files": NewScans(a[0]); break; case "audit": Audit(); break; case "tools": Tools(a[1]); break; case "setup": Clean(); Setup(""); break; case "clean": Clean(); break; }
+        switch (a[0]) { case "unit": Unit(); MemoryRules(); StartupRules(); break; case "start": StartupLive(); break; case "mem": MemoryLive(); break; case "e2e": E2E(); break; case "guards": Guards(); break; case "space": case "get": case "files": NewScans(a[0]); break; case "audit": Audit(); break; case "tools": Tools(a[1]); break; case "setup": Clean(); Setup(""); break; case "clean": Clean(); break; }
         Console.WriteLine(a[0] + ": " + pass + " passed, " + fail + " failed"); return fail;
     }
 }

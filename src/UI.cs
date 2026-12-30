@@ -75,7 +75,7 @@ namespace Uproot
             search.TextChanged += (s, e) => { N<TextBlock>("SearchHint").Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Filter(); };
             list.SizeChanged += (s, e) => Widths();
             list.KeyDown += (s, e) => { var r = list.SelectedItem as Row; if (e.Key == Key.Space && r != null && r.CanCheck && cur.Checks) { r.Checked = !r.Checked; e.Handled = true; } };
-            list.MouseDoubleClick += (s, e) => { var r = list.SelectedItem as Row; if (r != null && r.CanCheck && cur.Checks && !(e.OriginalSource is System.Windows.Shapes.Path)) r.Checked = !r.Checked; };
+            list.MouseDoubleClick += (s, e) => { if (cur.Key == "check") { if (list.SelectedItem != null) OpenFinding(); return; } var r = list.SelectedItem as Row; if (r != null && r.CanCheck && cur.Checks && !(e.OriginalSource is System.Windows.Shapes.Path)) r.Checked = !r.Checked; };
             list.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(HeaderClick));
             all.Click += (s, e) => { bool on = all.IsChecked == true; batchCheck = true; foreach (Row r in list.Items.Cast<Row>().ToList()) if (r.CanCheck) r.Checked = on; batchCheck = false; Count(); };
             N<TextBlock>("AdminText").Text = Uninstaller.IsAdmin ? "Running as administrator" : "Some system-wide leftovers need administrator rights.";
@@ -97,7 +97,7 @@ namespace Uproot
             N<StackPanel>("NavPanel").Children.Add(rb);
             p.After = p.After ?? (() => { });
         }
-        void Select(string key) { foreach (RadioButton r in N<StackPanel>("NavPanel").Children) if ((string)r.Content == pages[key].Nav) r.IsChecked = true; }
+        public void Select(string key) { foreach (RadioButton r in N<StackPanel>("NavPanel").Children) if ((string)r.Content == pages[key].Nav) r.IsChecked = true; }
 
         public async Task Show(string key, bool reload = false)
         {
@@ -120,14 +120,14 @@ namespace Uproot
                 try
                 {
                     var rows = await Task.Run(() => p.Load());
-                    foreach (var r in rows) r.OnCheck = () => { if (!batchCheck) Count(); };
-                    p.Rows = rows;
+                    Fill(p, rows);
                 }
                 catch (Exception ex) { if (cur == p) empty.Text = ex.Message; return; }
-                if (p.After != null) p.After();
             }
             if (cur == p) Filter();
         }
+
+        void Fill(Page p, List<Row> rows) { foreach (var r in rows) r.OnCheck = () => { if (!batchCheck) Count(); }; p.Rows = rows; if (p.After != null) p.After(); }
 
         void Filter()
         {
@@ -192,7 +192,13 @@ namespace Uproot
         // ---------- pages ----------
         void Build()
         {
-            var p = new Page { Key = "apps", Nav = "Programs", Glyph = "\uE71D", Title = "Programs", Noun = "program", Blurb = "Tick programs to remove them, or click one and choose Show files to see everything attached to it.", Cols = new[] { "Name", "Publisher", "Installed", "Size" }, W = new double[] { 180, 110, 86 } };
+            var p = new Page { Key = "check", Nav = "Checkup", Glyph = "\uE73E", Title = "Checkup", Noun = "result", Checks = false, Blurb = "Looks at memory, storage, startup, updates and restarts, and puts the most useful fixes first. It changes nothing by itself.", Cols = new[] { "Result", "Priority", "Could free", "" }, W = new double[] { 130, 140, 0 }, Loading = "Checking your PC. This takes a minute or two…" };
+            p.Load = RunCheckup;
+            p.AddChip("All", r => true); p.AddChip("To do", r => ((Finding)r.Tag).Level != Level.Good); p.AddChip("Good", r => ((Finding)r.Tag).Level == Level.Good);
+            p.Acts.Add(new Act("Check again", async r => { foreach (string k in new[] { "space", "mem", "start", "upd" }) pages[k].Rows = null; await Show("check", true); }, false, true));
+            p.Acts.Add(new Act("Show me", r => { OpenFinding(); return Task.FromResult(0); }, true, true)); Add(p);
+
+            p = new Page { Key = "apps", Nav = "Programs", Glyph = "\uE71D", Title = "Programs", Noun = "program", Blurb = "Tick programs to remove them, or click one and choose Show files to see everything attached to it.", Cols = new[] { "Name", "Publisher", "Installed", "Size" }, W = new double[] { 180, 110, 86 } };
             p.Load = LoadApps; p.After = FillApps;
             p.AddChip("All", r => true);
             p.AddChip("Recently installed", r => ((InstalledApp)r.Tag).Installed > DateTime.Now.AddDays(-30));
@@ -222,12 +228,23 @@ namespace Uproot
             p.After = () => MemorySummary(mem);
             p.AddChip("Can be closed", r => ((Running)r.Tag).CanClose); p.AddChip("In the background", r => ((Running)r.Tag).CanClose && !((Running)r.Tag).Window);
             p.AddChip("Worth checking", r => ((Running)r.Tag).Trust < Trust.Verified); p.AddChip("All", r => true);
-            p.Side = () => { var b = new Button { Content = "Startup apps…", ToolTip = "Opens Windows Settings, where you choose what starts with Windows", Margin = new Thickness(0) }; b.Click += (s, e) => Process.Start(new ProcessStartInfo("ms-settings:startupapps") { UseShellExecute = true }); return new List<UIElement> { b }; };
+            p.Side = () => { var b = new Button { Content = "Startup…", ToolTip = "Choose what starts with Windows", Margin = new Thickness(0) }; b.Click += (s, e) => Select("start"); return new List<UIElement> { b }; };
             p.Acts.Add(new Act("Refresh", async r => await Show("mem", true), false, true));
             p.Acts.Add(new Act("Details", r => { var g = Sel<Running>(); if (g != null) MemoryDetails(g); return Task.FromResult(0); }, false, true));
             p.Acts.Add(new Act("Scan file", ScanFile, false, true));
             p.Acts.Add(new Act("Tick suggestions", r => { mem.Chip = 0; ((RadioButton)chips.Children[0]).IsChecked = true; batchCheck = true; int n = 0; foreach (Row x in list.Items) if (x.CanCheck) { x.Checked = ((Running)x.Tag).Suggested; if (x.Checked) n++; } batchCheck = false; Count(); if (n == 0) status.Text = "Nothing obvious to close. Look at the largest programs instead."; return Task.FromResult(0); }, false, true));
             p.Acts.Add(new Act("Close selected", CloseRunning, true)); Add(p);
+
+            p = new Page { Key = "start", Nav = "Startup", Glyph = "\uE7E8", Title = "Startup", Noun = "item", Cols = new[] { "Program", "Now", "Advice", "Memory" }, W = new double[] { 70, 120, 86 }, Loading = "Checking what starts with Windows…", Empty = "Nothing starts with Windows." };
+            var start = p; p.Blurb = "What starts with Windows. Turning something off only stops it from starting by itself, and you can turn it back on at any time.";
+            p.Load = () => Startup.List(Memory.Scan()).Select(i => new Row { Title = i.Name, Sub = (i.Keep.Length > 0 && i.Kind != StartKind.Package ? i.Keep : i.Hint) + "  " + i.From, C1 = i.On ? "On" : "Off", C2 = i.On ? AdviceText(i.Advice) : "", S2 = (int)i.Advice, C3 = Disk.Text(i.Memory), S3 = i.Memory, Tag = i, CanCheck = i.Keep.Length == 0 }).ToList();
+            p.AddChip("On", r => ((StartupItem)r.Tag).On); p.AddChip("Can turn off", r => { var i = (StartupItem)r.Tag; return i.On && i.Keep.Length == 0 && i.Advice == StartAdvice.CanTurnOff; }); p.AddChip("Off", r => !((StartupItem)r.Tag).On); p.AddChip("All", r => true);
+            p.Side = () => { var b = new Button { Content = "Windows Settings…", ToolTip = "Turn Windows apps on or off there", Margin = new Thickness(0) }; b.Click += (s, e) => Process.Start(new ProcessStartInfo("ms-settings:startupapps") { UseShellExecute = true }); return new List<UIElement> { b }; };
+            p.Acts.Add(new Act("Refresh", async r => await Show("start", true), false, true));
+            p.Acts.Add(new Act("Details", r => { var i = Sel<StartupItem>(); if (i != null) StartupDetails(i); return Task.FromResult(0); }, false, true));
+            p.Acts.Add(new Act("Tick suggestions", r => { ((RadioButton)chips.Children[0]).IsChecked = true; batchCheck = true; int n = 0; foreach (Row x in list.Items) if (x.CanCheck) { x.Checked = ((StartupItem)x.Tag).Advice == StartAdvice.CanTurnOff; if (x.Checked) n++; } batchCheck = false; Count(); if (n == 0) status.Text = "Nothing obvious to turn off."; return Task.FromResult(0); }, false, true));
+            p.Acts.Add(new Act("Turn on", r => SetStartup(r, true)));
+            p.Acts.Add(new Act("Turn off", r => SetStartup(r, false), true)); Add(p);
 
             p = new Page { Key = "get", Nav = "Get apps", Glyph = "\uE896", Title = "Get apps", Noun = "app", Blurb = "Free apps you don't have yet, picked to suit this PC. For anything else, type a name in Search and choose Search winget.", Cols = new[] { "Name", "For", "", "" }, W = new double[] { 130, 100, 0 }, Loading = "Checking what you already have…", Empty = "You already have everything on the list." };
             p.Load = () => Catalog.Load().Select(GetRow).ToList();
@@ -405,6 +422,44 @@ namespace Uproot
             status.Text = Plural(ok, "item") + " removed" + (freed > 0 ? ", " + Disk.Text(freed) + " moved to the Recycle Bin. Empty it to free the space." : ".");
         }
 
+        // ---------- checkup and startup ----------
+        List<Row> RunCheckup()
+        {
+            // Runs the real pages' own scans, so opening a result shows the same numbers at once. Startup reads the Memory list, so it goes second.
+            var f = new CheckupFacts(); var d = Storage.SystemDrive(); f.DiskFree = d.AvailableFreeSpace; f.DiskTotal = d.TotalSize; f.UptimeDays = Checkup.UptimeDays(); f.RestartPending = Checkup.RestartPending();
+            Func<string, string, List<Row>> run = (key, area) => { try { var rows = pages[key].Rows ?? pages[key].Load(); W.Dispatcher.Invoke(() => Fill(pages[key], rows)); return rows; } catch (Exception) { lock (f) f.Failed.Add(area); return new List<Row>(); } };
+            Parallel.Invoke(
+                () => { foreach (var i in run("space", "Storage").Select(r => (StorageItem)r.Tag)) if (i.Group == StorageItem.Safe) f.SafeToClear += i.Size; else if (i.Group == StorageItem.Review) f.ToReview += i.Size; },
+                () => f.Updates = run("upd", "Updates").Count,
+                () =>
+                {
+                    var g = run("mem", "Memory").Select(r => (Running)r.Tag).ToList(); f.Memory = Memory.State(); f.Suspicious = g.Count(x => x.Trust == Trust.Suspicious); f.SuggestedMemory = g.Where(x => x.Suggested).Sum(x => x.Total);
+                    var b = g.Where(x => x.CanClose).OrderByDescending(x => x.Total).FirstOrDefault(); if (b != null) { f.Biggest = b.Name; f.BiggestSize = b.Total; }
+                    var s = run("start", "Startup").Select(r => (StartupItem)r.Tag).Where(i => i.On).ToList(); f.StartupOn = s.Count; var o = s.Where(i => i.Keep.Length == 0 && i.Advice == StartAdvice.CanTurnOff).ToList(); f.StartupOff = o.Count; f.StartupNames = o.Select(i => i.Name).Distinct().ToList();
+                });
+            return Checkup.Judge(f).Select(x => new Row { Title = x.Title, Sub = x.Detail, C1 = x.Level == Level.First ? "Do first" : x.Level == Level.Worth ? "Worth doing" : "Good", S1 = -(int)x.Level, C2 = x.Gain, Tag = x }).ToList();
+        }
+        void OpenFinding()
+        {
+            var f = Sel<Finding>(); if (f == null) return;
+            if (f.Page.Length > 0) Select(f.Page); else status.Text = f.Level == Level.Good ? "Nothing to do here." : "Save your work, then choose Start, Power, Restart.";
+        }
+        static string AdviceText(StartAdvice a) { return a == StartAdvice.CheckFirst ? "Check first" : a == StartAdvice.CanTurnOff ? "Can turn off" : a == StartAdvice.KeepOn ? "Keep on" : "Your choice"; }
+        void StartupDetails(StartupItem i)
+        {
+            MessageBox.Show(W, TrustText(i.Trust) + "\n" + string.Join("\n", i.Why.Select(x => "•  " + x)) + "\n\n" + i.Hint + (i.Keep.Length > 0 ? "\n" + i.Keep : "") + "\n\nStarts from: " + i.From + (i.NeedsAdmin ? " (changing it needs administrator)" : "") +
+                "\nRunning now: " + (i.IsRunning ? "yes, using " + Disk.Text(i.Memory) : "no") + (i.Target.Length > 0 ? "\nFile: " + i.Target : ""), i.Name);
+        }
+        async Task SetStartup(List<Row> rows, bool on)
+        {
+            var l = rows.Select(r => (StartupItem)r.Tag).Where(i => i.On != on).ToList(); if (l.Count == 0) { status.Text = "Those are already " + (on ? "on." : "off."); return; }
+            var keep = on ? new List<StartupItem>() : l.Where(i => i.Advice == StartAdvice.KeepOn).ToList();
+            if (!Ask((on ? "Start these with Windows?" : "Stop these from starting with Windows?") + "\n\n" + Names_(l.Select(i => i.Name)) + (keep.Count > 0 ? "\n\nBest left on: " + string.Join(", ", keep.Select(i => i.Name)) + "." : "") + "\n\n" + (on ? "" : "They stay installed, and anything running now keeps running. ") + "You can change this back here at any time.")) return;
+            Working(on ? "Turning on…" : "Turning off…"); var bad = new List<string>(); await Task.Run(() => { foreach (var i in l) { string e = Startup.Set(i, on); if (e.Length > 0) bad.Add(i.Name + ": " + e); } });
+            pages["check"].Rows = null; Done(null); if (bad.Count > 0) MessageBox.Show(W, string.Join("\n\n", bad), "Uproot");
+            await Show("start", true); status.Text = Plural(l.Count - bad.Count, "item") + (on ? " turned on." : " turned off. This applies the next time you sign in.");
+        }
+
         // ---------- memory ----------
         static string TrustText(Trust t) { return t == Trust.Suspicious ? "Suspicious" : t == Trust.Unverified ? "Not verified" : t == Trust.Verified ? "Known publisher" : "Windows"; }
         void MemorySummary(Page p)
@@ -419,7 +474,7 @@ namespace Uproot
         void MemoryDetails(Running g)
         {
             MessageBox.Show(W, TrustText(g.Trust) + "\n" + string.Join("\n", g.Why.Select(x => "•  " + x)) + "\n\n" + (g.Keep.Length > 0 ? g.Keep : g.Hint) + "\n\n" +
-                "Memory: " + Disk.Text(g.Total) + " in total, " + Disk.Text(g.Ram) + " of it in RAM. The rest is compressed or on the drive.\nProcesses: " + g.Procs.Count + (g.Startup ? "\nStarts with Windows. Use Startup apps to change that." : "") +
+                "Memory: " + Disk.Text(g.Total) + " in total, " + Disk.Text(g.Ram) + " of it in RAM. The rest is compressed or on the drive.\nProcesses: " + g.Procs.Count + (g.Startup ? "\nStarts with Windows. Use the Startup page to change that." : "") +
                 (g.Script.Length > 0 ? "\nScript: " + g.Script : "") + (g.Path.Length > 0 ? "\nFile: " + g.Path : ""), g.Name);
         }
         async Task ScanFile(List<Row> rows)
@@ -632,7 +687,8 @@ namespace Uproot
         {
             var app = new Application(); app.DispatcherUnhandledException += (s, e) => { MessageBox.Show(e.Exception.Message, "Uproot"); e.Handled = true; };
             var sh = new Shell();
-            sh.W.Loaded += async (s, e) => { if (args.Length >= 2 && args[0] == "--shot") await sh.Shoot(args[1], args.Length > 2 ? args[2] : null); else ((RadioButton)((StackPanel)sh.W.FindName("NavPanel")).Children[0]).IsChecked = true; };
+            if (args.Length >= 2 && args[0] == "--shot") { sh.W.WindowStartupLocation = WindowStartupLocation.Manual; sh.W.Left = -20000; sh.W.Top = 0; sh.W.ShowInTaskbar = false; sh.W.ShowActivated = false; }      // out of the way of whoever is using the PC
+            sh.W.Loaded += async (s, e) => { if (args.Length >= 2 && args[0] == "--shot") await sh.Shoot(args[1], args.Length > 2 ? args[2] : null); else sh.Select("apps"); };
             app.Run(sh.W);
         }
     }

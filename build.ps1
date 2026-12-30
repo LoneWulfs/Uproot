@@ -22,7 +22,7 @@ if (-not (Test-Path $ico)) {
 }
 
 $common = '/nologo', '/optimize+', '/platform:x64', '/codepage:65001', "/lib:$fx,$fx\WPF", '/r:System.dll,System.Core.dll,Microsoft.CSharp.dll,System.Web.Extensions.dll'
-$engine = "$root\src\Core.cs", "$root\src\Leftovers.cs", "$root\src\Tools.cs", "$root\src\Storage.cs", "$root\src\Memory.cs"
+$engine = "$root\src\Core.cs", "$root\src\Leftovers.cs", "$root\src\Tools.cs", "$root\src\Storage.cs", "$root\src\Memory.cs", "$root\src\Startup.cs"
 & "$fx\csc.exe" $common /target:winexe "/out:$root\Uproot.exe" "/win32icon:$ico" "/win32manifest:$root\src\app.manifest" "/resource:$root\src\MainWindow.xaml,MainWindow.xaml" `
   '/r:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll,System.Xml.dll,System.Windows.Forms.dll,System.Drawing.dll' $engine "$root\src\UI.cs" "$root\src\AssemblyInfo.cs"
 if ($LASTEXITCODE) { exit 1 }
